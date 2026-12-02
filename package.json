@@ -2,12 +2,15 @@
   "name": "zeiterfassung-pwa",
   "version": "1.0.0",
   "dependencies": {
+    "@anthropic-ai/sdk": "^1.16.0",
     "lucide-react": "^0.263.1",
     "react": "^18.2.0",
     "react-dom": "^18.2.0",
+    "tesseract.js": "^5.1.1",
     "web-push": "^3.6.6"
   },
   "devDependencies": {
+    "@tesseract.js-data/deu": "^1.0.0",
     "@types/react": "^18.2.15",
     "@types/react-dom": "^18.2.7",
     "@vitejs/plugin-react": "^4.0.3",
@@ -22,6 +25,8 @@
     "dev": "vite",
     "build": "tsc && vite build",
     "preview": "vite preview",
-    "test": "vitest run"
+    "test": "vitest run",
+    "predev": "node scripts/copy-ocr-assets.mjs",
+    "prebuild": "node scripts/copy-ocr-assets.mjs"
   }
 }

@@ -19,6 +19,7 @@ import AlarmSettings from './components/AlarmSettings';
 import SettingsPanel from './components/SettingsPanel';
 import CheckoutDialog from './components/CheckoutDialog';
 import DecimalInput from './components/DecimalInput';
+import PhotoImport from './components/PhotoImport';
 import type { Order, Settings } from './types';
 import {
   applyCheckout,
@@ -57,6 +58,7 @@ const TimeTrackingApp = () => {
   const [showSettings, setShowSettings] = useState(false);
   const [showAlarmSettings, setShowAlarmSettings] = useState(false);
   const [showCheckout, setShowCheckout] = useState(false);
+  const [showImport, setShowImport] = useState(false);
   const [expanded, setExpanded] = useState<number | null>(null);
 
   const {
@@ -445,8 +447,8 @@ const TimeTrackingApp = () => {
 
           <div className="grid grid-cols-2 gap-2">
             <button
-              disabled
-              className="flex items-center justify-center gap-2 px-4 py-3 bg-indigo-600 text-white rounded-lg disabled:opacity-40"
+              onClick={() => setShowImport(true)}
+              className="flex items-center justify-center gap-2 px-4 py-3 bg-indigo-600 text-white rounded-lg"
             >
               <Camera size={20} /> Foto
             </button>
@@ -459,6 +461,21 @@ const TimeTrackingApp = () => {
           </div>
         </div>
       </div>
+
+      {showImport && (
+        <PhotoImport
+          settings={settings}
+          calendar={calNow}
+          from={start}
+          busyHours={sched.totalStdHours}
+          existing={orders}
+          onImport={(added) => {
+            setOrders((os) => [...os, ...added]);
+            setShowImport(false);
+          }}
+          onClose={() => setShowImport(false)}
+        />
+      )}
 
       {showCheckout && (
         <CheckoutDialog
