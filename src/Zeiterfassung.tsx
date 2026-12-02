@@ -1,550 +1,572 @@
-import React, { useState, useEffect } from 'react';
-import { Plus, Trash2, Settings, Clock, Bell } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  ArrowUp,
+  Bell,
+  Camera,
+  Check,
+  ChevronDown,
+  ChevronUp,
+  Clock,
+  LogIn,
+  LogOut,
+  Plus,
+  Settings as SettingsIcon,
+  Trash2,
+} from 'lucide-react';
 import { useAlarmManager } from './hooks/useAlarmManager';
 import AlarmDialog from './components/AlarmDialog';
 import AlarmSettings from './components/AlarmSettings';
-import { Order, Settings as SettingsType } from './types';
+import SettingsPanel from './components/SettingsPanel';
+import CheckoutDialog from './components/CheckoutDialog';
+import DecimalInput from './components/DecimalInput';
+import type { Order, Settings } from './types';
+import {
+  applyCheckout,
+  calendarUntil,
+  checkoutAt,
+  dateKey,
+  formatClock,
+  formatDayTime,
+  formatDecimal,
+  hasPieces,
+  remainingQty,
+  remainingStdHours,
+  schedule,
+  shiftEndOfDay,
+  type CheckoutLine,
+  type WorkCalendar,
+} from './lib/timeCalc';
+import { loadDayState, loadSettings, saveDayState, saveSettings, type DayState } from './lib/storage';
+
+const COMPARE_GRADES = [1.1, 1.15, 1.2];
+
+export const orderLabel = (o: Order): string => {
+  if (o.orderNo || o.operationNo) {
+    const head = [o.orderNo, o.operationNo].filter(Boolean).join('/');
+    return [head, o.description].filter(Boolean).join(' · ');
+  }
+  return o.name || 'Auftrag';
+};
+
+const percent = (g: number) => `${Math.round(g * 1000) / 10} %`;
 
 const TimeTrackingApp = () => {
-  const [orders, setOrders] = useState<Order[]>([]);
-  const [inputValues, setInputValues] = useState<{ [key: number]: string }>({});
-  const [settings, setSettings] = useState<SettingsType>(() => {
-    // Load settings from localStorage or use defaults
-    const savedSettings = localStorage.getItem('zeiterfassung-settings');
-    if (savedSettings) {
-      try {
-        return JSON.parse(savedSettings);
-      } catch {
-        // If parsing fails, use defaults
-      }
-    }
-    return {
-      timeGrade: 1.2,
-      breaks: [
-        { start: '09:00', end: '09:20' },
-        { start: '12:00', end: '12:20' }
-      ]
-    };
-  });
-  const [workStartTime, setWorkStartTime] = useState('');
-  const [useCurrentTime, setUseCurrentTime] = useState(true);
+  const [settings, setSettings] = useState<Settings>(loadSettings);
+  const [state, setState] = useState<DayState>(loadDayState);
+  const [now, setNow] = useState(() => new Date());
   const [showSettings, setShowSettings] = useState(false);
   const [showAlarmSettings, setShowAlarmSettings] = useState(false);
-  const [alarmEnabled, setAlarmEnabled] = useState(false);
-const [alarmTimeout, setAlarmTimeout] = useState<ReturnType<typeof setTimeout> | null>(null);
-  const [currentTime, setCurrentTime] = useState('');
+  const [showCheckout, setShowCheckout] = useState(false);
+  const [expanded, setExpanded] = useState<number | null>(null);
 
-  // Use the professional alarm manager
-const {
-  alarms,
-  activeAlarm,
-  setBreakAlarm,
-  setEndAlarm,
-  setMaxHoursWarning,
-  addCustomAlarm,        // NEU
-  updateCustomAlarm,     // NEU
-  deleteCustomAlarm,     // NEU
-  updateWorkDays,        // NEU
-  dismissAlarm,
-  snoozeAlarm,
-  testAlarm,
-  clearAlarm,
-  isAudioSupported,
-  isPushSupported
-} = useAlarmManager();
-  // Update current time
+  const {
+    alarms,
+    activeAlarm,
+    setBreakAlarm,
+    setEndAlarm,
+    setMaxHoursWarning,
+    addCustomAlarm,
+    updateCustomAlarm,
+    deleteCustomAlarm,
+    updateWorkDays,
+    dismissAlarm,
+    snoozeAlarm,
+    testAlarm,
+    clearAlarm,
+    isAudioSupported,
+    isPushSupported,
+  } = useAlarmManager();
+
+  useEffect(() => saveSettings(settings), [settings]);
+  useEffect(() => saveDayState(state), [state]);
   useEffect(() => {
-    const updateTime = () => {
-      const now = new Date();
-      const timeStr = now.toTimeString().slice(0, 5);
-      setCurrentTime(timeStr);
-    };
-    
-    updateTime();
-    const interval = setInterval(updateTime, 60000);
-    return () => clearInterval(interval);
+    const t = setInterval(() => setNow(new Date()), 30_000);
+    return () => clearInterval(t);
   }, []);
 
-  // Save settings to localStorage whenever they change
-  useEffect(() => {
-    localStorage.setItem('zeiterfassung-settings', JSON.stringify(settings));
-  }, [settings]);
+  const { orders, loginAt } = state;
+  const setOrders = (fn: (o: Order[]) => Order[]) => setState((s) => ({ ...s, orders: fn(s.orders) }));
+  /** Anmeldung minutengenau wie an der Stempeluhr */
+  const setLoginAt = (d: Date | null) =>
+    setState((s) => ({
+      ...s,
+      loginAt: d ? new Date(Math.floor(d.getTime() / 60_000) * 60_000).toISOString() : null,
+    }));
 
-  // Add initial order
-  useEffect(() => {
-    if (orders.length === 0) {
-      addOrder();
-    }
-  }, []);
+  // ---------------------------------------------------------------- Neuer Tag
+  const todayKey = dateKey(now);
+  const isNewDay = state.day !== todayKey;
+  const completedCount = orders.filter((o) => o.completed).length;
+  const startNewDay = (removeCompleted: boolean) =>
+    setState((s) => ({
+      day: todayKey,
+      loginAt: null,
+      orders: removeCompleted ? s.orders.filter((o) => !o.completed) : s.orders,
+    }));
 
+  // ---------------------------------------------------------------- Rechnung
+  const grade = settings.timeGrade > 0 ? settings.timeGrade : 1;
+  const cal: WorkCalendar = useMemo(
+    () => ({ shifts: settings.shifts, breaks: settings.breaks }),
+    [settings.shifts, settings.breaks],
+  );
+  const start = loginAt ? new Date(loginAt) : now;
+  const calNow = loginAt ? calendarUntil(cal, start, now) : cal;
+  const sched = schedule(orders, start, grade, calNow);
+  const itemById = new Map(sched.items.map((i) => [i.id, i]));
+  const live = loginAt ? checkoutAt(orders, sched, now, grade, calNow) : [];
+  const liveById = new Map(live.map((l) => [l.id, l]));
+  const running = loginAt
+    ? sched.items.find((i) => i.start <= now && (i.end === null || i.end > now))
+    : undefined;
+
+  const shiftEnd = shiftEndOfDay(now, cal);
+  const afterShift = !!shiftEnd && now >= shiftEnd;
+  const atShiftEnd =
+    shiftEnd && shiftEnd > start && !afterShift ? checkoutAt(orders, sched, shiftEnd, grade, cal) : null;
+  const comparisons = COMPARE_GRADES.map((g) => ({ g, end: schedule(orders, start, g, calNow).end }));
+
+  const suggest = useCallback(
+    (at: Date): CheckoutLine[] => {
+      if (!loginAt) return [];
+      const from = new Date(loginAt);
+      const c = calendarUntil(cal, from, at);
+      const s = schedule(orders, from, grade, c);
+      return checkoutAt(orders, s, at, grade, c).filter((l) => (l.pieces ?? l.hours ?? 0) > 0 || l.id === s.items[0]?.id);
+    },
+    [orders, loginAt, cal, grade],
+  );
+
+  // ---------------------------------------------------------------- Aktionen
   const addOrder = () => {
-    const newOrder = {
-      id: Date.now(),
-      name: '',
-      hours: 0
-    };
-    setOrders([...orders, newOrder]);
-    setInputValues(prev => ({ ...prev, [newOrder.id]: '' }));
+    const id = Date.now();
+    setOrders((o) => [...o, { id, name: '', hours: 0, source: 'manual' }]);
+    setExpanded(id);
   };
-
-  const removeOrder = (id: number) => {
-    setOrders(orders.filter(order => order.id !== id));
-    setInputValues(prev => {
-      const newValues = { ...prev };
-      delete newValues[id];
-      return newValues;
+  const updateOrder = (id: number, patch: Partial<Order>) =>
+    setOrders((os) => os.map((o) => (o.id === id ? { ...o, ...patch } : o)));
+  const removeOrder = (id: number) => setOrders((os) => os.filter((o) => o.id !== id));
+  const moveUp = (id: number) =>
+    setOrders((os) => {
+      const i = os.findIndex((o) => o.id === id);
+      if (i <= 0) return os;
+      const copy = [...os];
+      [copy[i - 1], copy[i]] = [copy[i], copy[i - 1]];
+      return copy;
     });
+
+  /** Vorgang fertig gemeldet (umgemeldet): komplett abschließen, Rest läuft ab jetzt */
+  const finishOrder = (id: number) => {
+    setOrders((os) =>
+      os.map((o) =>
+        o.id === id
+          ? hasPieces(o)
+            ? { ...o, doneQty: o.qty, setupDone: true, completed: true }
+            : { ...o, doneHours: o.hours, completed: true }
+          : o,
+      ),
+    );
+    if (loginAt) setLoginAt(new Date());
   };
 
-const updateOrder = (id: number, field: keyof Order, value: string | number) => {
-  if (field === 'hours') {
-    // Für Stunden: Speichere Input separat
-    const stringValue = String(value);
-    setInputValues(prev => ({ ...prev, [id]: stringValue }));
-    
-    // Konvertiere zu Number für State
-    const numValue = stringValue === '' ? 0 : parseFloat(stringValue.replace(',', '.'));
-    if (!isNaN(numValue)) {
-      setOrders(orders.map(order => 
-        order.id === id ? { ...order, [field]: numValue } : order
-      ));
-    }
-  } else {
-    // Für andere Felder normal behandeln
-    setOrders(orders.map(order => 
-      order.id === id ? { ...order, [field]: value } : order
-    ));
-  }
-};
-  
- const getTotalHours = () => {
-  return orders.reduce((total, order) => total + (order.hours || 0), 0);
-};
-
-  const getEffectiveStartTime = () => {
-    if (useCurrentTime) {
-      return currentTime;
-    }
-    return workStartTime || '';
+  const confirmCheckout = (lines: CheckoutLine[]) => {
+    setState((s) => ({ ...s, orders: applyCheckout(s.orders, lines), loginAt: null }));
+    setShowCheckout(false);
   };
 
- const timeToMinutes = (timeStr: string) => {
-  if (!timeStr) return 0;
-  const [hours, minutes] = timeStr.split(':').map(Number);
-  return hours * 60 + minutes;
-};
-
-  // KORRIGIERT: Präzise Rundung für minutesToTime
-  const minutesToTime = (totalMinutes: number) => {
-    const minutes = Math.round(totalMinutes);
-    const hours = Math.floor(minutes / 60);
-    const mins = minutes % 60;
-    return `${String(hours % 24).padStart(2, '0')}:${String(mins).padStart(2, '0')}`;
+  const setLoginTime = (value: string) => {
+    if (!value) return;
+    const [h, m] = value.split(':').map(Number);
+    const d = new Date();
+    d.setHours(h, m, 0, 0);
+    setLoginAt(d);
   };
 
-  // KORRIGIERT: Präzise Stunden-zu-Minuten Konvertierung
-  const hoursToMinutes = (hours: number) => {
-    // Runde auf 2 Dezimalstellen und dann erst umrechnen
-    const preciseHours = Math.round(hours * 100) / 100;
-    return Math.round(preciseHours * 60);
-  };
+  const openOrders = orders.filter((o) => !o.completed && remainingStdHours(o) > 0);
 
-  // Calculate end time with break considerations
-  const endTime = React.useMemo(() => {
-    const totalHours = getTotalHours();
-    const startTime = getEffectiveStartTime();
-    
-    if (!startTime || totalHours <= 0) return '--:--';
-    
-    const startMinutes = timeToMinutes(startTime);
-    // KORRIGIERT: Verwende präzise Konvertierung
-    const workMinutes = hoursToMinutes(totalHours / settings.timeGrade);
-    let endMinutes = startMinutes + workMinutes;
-    
-    // Add breaks that fall within working hours and adjust end time
-    settings.breaks.forEach(breakPeriod => {
-      if (breakPeriod.start && breakPeriod.end) {
-        const breakStartMinutes = timeToMinutes(breakPeriod.start);
-        const breakEndMinutes = timeToMinutes(breakPeriod.end);
-        
-        // If break starts during work time, add break duration
-        if (breakStartMinutes >= startMinutes && breakStartMinutes < endMinutes) {
-          const breakDuration = breakEndMinutes - breakStartMinutes;
-          endMinutes += breakDuration;
-        }
-        
-        // If end time falls within a break, move it to after the break + remaining work time
-        if (endMinutes > breakStartMinutes && endMinutes <= breakEndMinutes) {
-          const remainingWorkTime = endMinutes - breakStartMinutes;
-          endMinutes = breakEndMinutes + remainingWorkTime;
-        }
-      }
-    });
-    
-    return minutesToTime(endMinutes);
-  }, [orders, useCurrentTime, workStartTime, settings.timeGrade, currentTime, settings.breaks]);
-
-  const totalHours = getTotalHours();
-  const startTime = getEffectiveStartTime();
-
-  // Legacy alarm system (keep for backward compatibility with existing users)
-  useEffect(() => {
-    if (alarmTimeout) {
-      clearTimeout(alarmTimeout);
-    }
-
-    if (alarmEnabled) {
-      if (endTime !== '--:--') {
-        const now = new Date();
-        const [endHour, endMinute] = endTime.split(':').map(Number);
-        const alarmDate = new Date();
-        alarmDate.setHours(endHour, endMinute, 0, 0);
-
-        if (alarmDate <= now) {
-          alarmDate.setDate(alarmDate.getDate() + 1);
-        }
-
-        const timeUntil = alarmDate.getTime() - now.getTime();
-
-        if (timeUntil > 0) {
-          const timeout = setTimeout(() => {
-            triggerLegacyAlarm(endTime);
-          }, timeUntil);
-          setAlarmTimeout(timeout);
-        }
-      }
-    }
-
-    return () => {
-      if (alarmTimeout) clearTimeout(alarmTimeout);
-    };
-  }, [alarmEnabled, orders, useCurrentTime, workStartTime, settings, endTime]);
-
-  const triggerLegacyAlarm = (endTime: string) => {
-    // Visual alarm
-    document.body.style.backgroundColor = '#FEE2E2';
-    setTimeout(() => {
-      document.body.style.backgroundColor = '';
-    }, 3000);
-
-    // Vibration
-    if (navigator.vibrate) {
-      navigator.vibrate([500, 200, 500, 200, 500]);
-    }
-
-    // Notification
-    if ('Notification' in window && Notification.permission === 'granted') {
-      new Notification('Arbeitszeit beendet!', {
-        body: `Geplante Endzeit ${endTime} erreicht`,
-        requireInteraction: true
-      });
-    }
-
-    alert(`Arbeitszeit beendet!\n\nGeplante Endzeit ${endTime} erreicht.`);
-  };
-
-  const toggleAlarm = async () => {
-    if (!alarmEnabled) {
-      if ('Notification' in window && Notification.permission !== 'granted') {
-        const permission = await Notification.requestPermission();
-        if (permission !== 'granted') {
-          alert('Benachrichtigungen sind erforderlich für den Alarm.');
-          return;
-        }
-      }
-      setAlarmEnabled(true);
-    } else {
-      setAlarmEnabled(false);
-      if (alarmTimeout) {
-        clearTimeout(alarmTimeout);
-        setAlarmTimeout(null);
-      }
-    }
-  };
-
+  // ---------------------------------------------------------------- Anzeige
   return (
-    <div className="min-h-screen bg-gradient-to-br from-blue-50 to-indigo-100 p-4">
-      <div className="max-w-4xl mx-auto">
-        <div className="bg-white rounded-2xl shadow-xl p-6">
-          {/* Header */}
-          <div className="flex items-center justify-between mb-6">
-            <div className="flex items-center gap-3">
-              <Clock className="text-blue-600" size={32} />
-              <h1 className="text-3xl font-bold text-gray-800">Zeiterfassung PWA</h1>
+    <div className="min-h-screen bg-gradient-to-br from-blue-50 to-indigo-100 p-2 sm:p-4">
+      <div className="max-w-3xl mx-auto">
+        <div className="bg-white rounded-2xl shadow-xl p-4 sm:p-6">
+          {/* Kopf */}
+          <div className="flex items-center justify-between mb-4 gap-2">
+            <div className="flex items-center gap-2">
+              <Clock className="text-blue-600" size={28} />
+              <h1 className="text-xl sm:text-2xl font-bold text-gray-800">Zeiterfassung</h1>
             </div>
             <div className="flex gap-2">
               <button
                 onClick={() => setShowAlarmSettings(!showAlarmSettings)}
-                className={`flex items-center gap-2 px-4 py-2 rounded-lg transition-colors ${
-                  showAlarmSettings 
-                    ? 'bg-indigo-100 text-indigo-700' 
-                    : 'bg-gray-100 hover:bg-gray-200'
-                }`}
+                className={`p-2 rounded-lg ${showAlarmSettings ? 'bg-indigo-100 text-indigo-700' : 'bg-gray-100'}`}
+                aria-label="Alarme"
               >
                 <Bell size={20} />
-                Alarme
-                {Object.keys(alarms).length > 0 && (
-                  <span className="bg-indigo-500 text-white text-xs px-2 py-0.5 rounded-full">
-                    {Object.keys(alarms).length}
-                  </span>
-                )}
               </button>
               <button
                 onClick={() => setShowSettings(!showSettings)}
-                className="flex items-center gap-2 px-4 py-2 bg-gray-100 hover:bg-gray-200 rounded-lg transition-colors"
+                className={`p-2 rounded-lg ${showSettings ? 'bg-indigo-100 text-indigo-700' : 'bg-gray-100'}`}
+                aria-label="Einstellungen"
               >
-                <Settings size={20} />
-                Einstellungen
+                <SettingsIcon size={20} />
               </button>
             </div>
           </div>
 
-         {/* Professional Alarm Settings */}
-{showAlarmSettings && (
-  <AlarmSettings
-    alarms={alarms}
-    onSetBreakAlarm={setBreakAlarm}
-    onSetEndAlarm={setEndAlarm}
-    onSetMaxHoursWarning={setMaxHoursWarning}
-    onTestAlarm={testAlarm}
-    onClearAlarm={clearAlarm}
-    onAddCustomAlarm={addCustomAlarm}           // NEU
-    onUpdateCustomAlarm={updateCustomAlarm}     // NEU
-    onDeleteCustomAlarm={deleteCustomAlarm}     // NEU
-    onUpdateWorkDays={updateWorkDays}           // NEU
-    isAudioSupported={isAudioSupported}
-    isPushSupported={isPushSupported}
-  />
-)}
-
-          {/* Settings Panel */}
-          {showSettings && (
-            <div className="bg-gray-50 rounded-lg p-4 mb-6">
-              <h3 className="text-lg font-semibold mb-4">Einstellungen</h3>
-              
-              <div className="mb-6">
-                <label className="block text-sm font-medium mb-2">Zeitgrad</label>
-                <input
-                  type="number"
-                  step="0.1"
-                  value={settings.timeGrade}
-                  onChange={(e) => setSettings(prev => ({ 
-                    ...prev, 
-                    timeGrade: parseFloat(e.target.value) || 1 
-                  }))}
-                  className="w-full p-2 border rounded-lg"
-                />
+          {isNewDay && (
+            <div className="bg-amber-50 border border-amber-200 rounded-lg p-3 mb-4">
+              <div className="font-medium">Neuer Tag</div>
+              <div className="text-sm text-gray-700 mb-2">
+                {completedCount > 0
+                  ? `${completedCount} erledigte Vorgänge von gestern entfernen? Offene Vorgänge bleiben stehen.`
+                  : 'Offene Vorgänge von gestern bleiben stehen.'}
+                {state.loginAt && ' Gestern wurde nicht abgemeldet – die Anmeldung wird zurückgesetzt.'}
               </div>
-
-              <div>
-                <label className="block text-sm font-medium mb-2">Pausenzeiten</label>
-                {settings.breaks.map((breakPeriod, index) => (
-                  <div key={index} className="flex items-center gap-2 mb-2">
-                    <input
-                      type="time"
-                      value={breakPeriod.start}
-                      onChange={(e) => setSettings(prev => ({
-                        ...prev,
-                        breaks: prev.breaks.map((b, i) => 
-                          i === index ? { ...b, start: e.target.value } : b
-                        )
-                      }))}
-                      className="p-2 border rounded"
-                    />
-                    <span>bis</span>
-                    <input
-                      type="time"
-                      value={breakPeriod.end}
-                      onChange={(e) => setSettings(prev => ({
-                        ...prev,
-                        breaks: prev.breaks.map((b, i) => 
-                          i === index ? { ...b, end: e.target.value } : b
-                        )
-                      }))}
-                      className="p-2 border rounded"
-                    />
-                  </div>
-                ))}
+              <div className="flex gap-2">
+                {completedCount > 0 && (
+                  <button onClick={() => startNewDay(true)} className="px-3 py-2 rounded bg-amber-600 text-white">
+                    Erledigte entfernen
+                  </button>
+                )}
+                <button onClick={() => startNewDay(false)} className="px-3 py-2 rounded bg-white border">
+                  {completedCount > 0 ? 'Alles behalten' : 'OK'}
+                </button>
               </div>
             </div>
           )}
 
-          {/* Legacy Alarm Section (for backward compatibility) */}
-          <div className="bg-gradient-to-r from-yellow-50 to-orange-50 rounded-lg p-6 mb-6">
-            <div className="flex items-center justify-between">
-              <div>
-                <h3 className="text-xl font-semibold flex items-center gap-2">
-                  <Bell size={24} />
-                  Einfacher Arbeitszeit-Alarm
-                </h3>
-                <p className="text-orange-700 mt-1">Benachrichtigung zur geplanten Endzeit</p>
-              </div>
-              <button
-                onClick={toggleAlarm}
-                className={`px-6 py-3 rounded-lg font-medium transition-colors ${
-                  alarmEnabled 
-                    ? 'bg-green-600 hover:bg-green-700 text-white' 
-                    : 'bg-orange-500 hover:bg-orange-600 text-white'
-                }`}
-              >
-                {alarmEnabled ? 'Alarm deaktivieren' : 'Alarm aktivieren'}
-              </button>
-            </div>
-          </div>
+          {showAlarmSettings && (
+            <AlarmSettings
+              alarms={alarms}
+              onSetBreakAlarm={setBreakAlarm}
+              onSetEndAlarm={setEndAlarm}
+              onSetMaxHoursWarning={setMaxHoursWarning}
+              onTestAlarm={testAlarm}
+              onClearAlarm={clearAlarm}
+              onAddCustomAlarm={addCustomAlarm}
+              onUpdateCustomAlarm={updateCustomAlarm}
+              onDeleteCustomAlarm={deleteCustomAlarm}
+              onUpdateWorkDays={updateWorkDays}
+              isAudioSupported={isAudioSupported}
+              isPushSupported={isPushSupported}
+            />
+          )}
 
-          {/* Work Time Configuration */}
-          <div className="bg-gradient-to-r from-green-50 to-emerald-50 rounded-lg p-6 mb-6">
-            <h2 className="text-xl font-semibold mb-4">Arbeitszeit festlegen</h2>
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-              <div className="bg-white rounded-lg p-4 shadow">
-                <div className="text-sm text-gray-600 mb-1">Summe Auftragsstunden</div>
-                <div className="text-2xl font-bold text-blue-600">{totalHours.toFixed(2)}h</div>
-              </div>
-              
-              <div className="bg-white rounded-lg p-4 shadow">
-                <div className="text-sm text-gray-600 mb-2">Startzeit</div>
-                <div className="space-y-2">
-                  <label className="flex items-center gap-2">
-                    <input
-                      type="radio"
-                      checked={useCurrentTime}
-                      onChange={() => setUseCurrentTime(true)}
-                      className="text-blue-600"
-                    />
-                    <span className="text-sm">Jetzt ({currentTime})</span>
-                  </label>
-                  <label className="flex items-center gap-2">
-                    <input
-                      type="radio"
-                      checked={!useCurrentTime}
-                      onChange={() => setUseCurrentTime(false)}
-                      className="text-blue-600"
-                    />
-                    <span className="text-sm">Zeit eingeben</span>
-                  </label>
-                  {!useCurrentTime && (
-                    <input
-                      type="time"
-                      value={workStartTime}
-                      onChange={(e) => setWorkStartTime(e.target.value)}
-                      className="w-full p-2 border rounded"
-                    />
-                  )}
+          {showSettings && <SettingsPanel settings={settings} onChange={setSettings} />}
+
+          {/* Anmeldung + Ergebnis */}
+          <div className="bg-gradient-to-r from-green-50 to-emerald-50 rounded-xl p-4 mb-4 space-y-3">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              {loginAt ? (
+                <div>
+                  <div className="text-sm text-gray-600">Angemeldet seit</div>
+                  <div className="text-lg font-semibold">{formatDayTime(new Date(loginAt), now)}</div>
                 </div>
+              ) : (
+                <div className="text-sm text-gray-600">Nicht angemeldet – Vorschau ab jetzt ({formatClock(now)})</div>
+              )}
+              <div className="flex gap-2 items-center">
+                <input
+                  type="time"
+                  aria-label="Anmeldezeit"
+                  value={loginAt ? formatClock(new Date(loginAt)) : ''}
+                  onChange={(e) => setLoginTime(e.target.value)}
+                  className="p-2 border rounded bg-white"
+                />
+                {loginAt ? (
+                  <button
+                    onClick={() => setShowCheckout(true)}
+                    className="flex items-center gap-1 px-4 py-2 rounded-lg bg-orange-500 text-white font-medium"
+                  >
+                    <LogOut size={18} /> Abmelden
+                  </button>
+                ) : (
+                  <button
+                    onClick={() => setLoginAt(new Date())}
+                    disabled={openOrders.length === 0}
+                    className="flex items-center gap-1 px-4 py-2 rounded-lg bg-green-600 text-white font-medium disabled:opacity-40"
+                  >
+                    <LogIn size={18} /> Jetzt anmelden
+                  </button>
+                )}
               </div>
-              
-              <div className="bg-white rounded-lg p-4 shadow">
-                <div className="text-sm text-gray-600 mb-1">Geplante Endzeit</div>
-                <div className="text-2xl font-bold text-green-600">{endTime}</div>
-                <div className="text-xs text-gray-500 mt-1">
-                  Zeitgrad: {settings.timeGrade}
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div className="bg-white rounded-lg p-3 shadow-sm">
+                <div className="text-xs text-gray-600">Vorgabe offen</div>
+                <div className="text-2xl font-bold text-blue-600">{formatDecimal(sched.totalStdHours)} Std.</div>
+              </div>
+              <div className="bg-white rounded-lg p-3 shadow-sm">
+                <div className="text-xs text-gray-600">Fertig bei {percent(grade)}</div>
+                <div className="text-2xl font-bold text-green-600">
+                  {openOrders.length ? formatDayTime(sched.end, now) : '--:--'}
                 </div>
               </div>
             </div>
+
+            {openOrders.length > 0 && (
+              <div className="text-sm text-gray-700 flex flex-wrap gap-x-4">
+                {comparisons.map(({ g, end }) => (
+                  <span key={g}>
+                    {percent(g)}: <strong>{formatDayTime(end, now)}</strong>
+                  </span>
+                ))}
+              </div>
+            )}
+
+            {running && liveById.get(running.id) && (
+              <div className="bg-white rounded-lg p-3 shadow-sm">
+                <div className="text-xs text-gray-600">Jetzt abmelden ({formatClock(now)})</div>
+                <LineSummary lines={[liveById.get(running.id)!]} orders={orders} />
+              </div>
+            )}
+
+            {atShiftEnd && shiftEnd && atShiftEnd.some((l) => (l.pieces ?? l.hours ?? 0) > 0) && (
+              <div className="bg-white rounded-lg p-3 shadow-sm">
+                <div className="text-xs text-gray-600">Bis Dienstschluss {formatClock(shiftEnd)} abmelden</div>
+                <LineSummary lines={atShiftEnd} orders={orders} />
+              </div>
+            )}
+            {afterShift && loginAt && (
+              <div className="text-sm text-orange-700">
+                Dienstschluss ({formatClock(shiftEnd!)}) ist vorbei – die Abmeldung zählt bis zur echten Uhrzeit.
+              </div>
+            )}
           </div>
 
-          {/* Orders Table */}
-          <div className="mb-6">
-            <h2 className="text-xl font-semibold mb-4">Aufträge</h2>
-            <div className="bg-white rounded-lg overflow-hidden border">
-              <table className="w-full">
-                <thead className="bg-gray-50">
-                  <tr>
-                    <th className="px-4 py-3 text-left text-sm font-medium text-gray-700">
-                      Name (optional)
-                    </th>
-                    <th className="px-4 py-3 text-center text-sm font-medium text-gray-700">
-                      Auftragsstunden
-                    </th>
-                    <th className="px-4 py-3 text-center text-sm font-medium text-gray-700">
-                      Aktionen
-                    </th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-gray-200">
-                  {orders.map((order) => (
-                    <tr key={order.id} className="hover:bg-gray-50">
-                      <td className="px-4 py-3">
-                        <input
-                          type="text"
-                          placeholder="Auftragsname..."
-                          value={order.name}
-                          onChange={(e) => updateOrder(order.id, 'name', e.target.value)}
-                          className="w-full p-2 border rounded focus:outline-none focus:ring-2 focus:ring-blue-500"
-                        />
-                      </td>
-                      <td className="px-4 py-3 text-center">
-                        <input
-                          type="text"
-                          placeholder="0.00"
-                          value={inputValues[order.id] ?? (order.hours === 0 ? '' : order.hours.toString())}
-                          onChange={(e) => {
-                            const value = e.target.value;
-                            // Akzeptiere alle numerischen Eingaben
-                            if (value === '' || /^[0-9]*[.,]?[0-9]*$/.test(value)) {
-                              updateOrder(order.id, 'hours', value);
-                            }
-                          }}
-                          className="w-24 p-2 border rounded text-center focus:outline-none focus:ring-2 focus:ring-blue-500"
-                        />
-                        <span className="ml-1 text-sm text-gray-500">h</span>
-                        <div className="text-xs text-gray-400 mt-1">
-                          Debug: {order.hours}
-                        </div>
-                      </td>
-                      <td className="px-4 py-3 text-center">
-                        <button
-                          onClick={() => removeOrder(order.id)}
-                          className="p-2 text-red-600 hover:bg-red-50 rounded transition-colors"
-                        >
-                          <Trash2 size={16} />
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-              <div className="bg-blue-50 px-4 py-3">
-                <button
-                  onClick={addOrder}
-                  className="flex items-center gap-2 px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors mx-auto"
+          {/* Vorgänge */}
+          <div className="flex items-center justify-between mb-2">
+            <h2 className="text-lg font-semibold">Vorgänge</h2>
+          </div>
+          <div className="space-y-2 mb-4">
+            {orders.length === 0 && (
+              <div className="text-gray-500 text-sm">Noch keine Vorgänge. Foto machen oder von Hand hinzufügen.</div>
+            )}
+            {orders.map((o, index) => {
+              const item = itemById.get(o.id);
+              const liveLine = liveById.get(o.id);
+              const isRunning = running?.id === o.id;
+              const isOpen = expanded === o.id;
+              const pieces = hasPieces(o);
+              return (
+                <div
+                  key={o.id}
+                  className={`border rounded-lg p-3 ${o.completed ? 'bg-gray-50 opacity-60' : ''} ${
+                    isRunning ? 'border-green-500 ring-1 ring-green-500' : ''
+                  }`}
                 >
-                  <Plus size={20} />
-                  Neuen Auftrag hinzufügen
-                </button>
-              </div>
-            </div>
+                  <div className="flex items-start justify-between gap-2">
+                    <button className="text-left min-w-0 flex-1" onClick={() => setExpanded(isOpen ? null : o.id)}>
+                      <div className="font-medium truncate">{orderLabel(o)}</div>
+                      <div className="text-xs text-gray-500">
+                        {o.workplace && <>AP {o.workplace} · </>}
+                        {pieces ? (
+                          <>
+                            {formatDecimal(o.doneQty ?? 0)} / {o.qty} St. · te {formatDecimal(o.te!)} · tr{' '}
+                            {formatDecimal(o.tr ?? 0)}
+                            {o.setupDone ? ' (gerüstet)' : ''}
+                          </>
+                        ) : (
+                          <>
+                            {formatDecimal(o.hours || 0)} Std.
+                            {(o.doneHours ?? 0) > 0 && <> · {formatDecimal(o.doneHours!)} abgemeldet</>}
+                          </>
+                        )}
+                      </div>
+                    </button>
+                    <div className="text-right shrink-0">
+                      {o.completed ? (
+                        <span className="text-green-700 text-sm font-medium">erledigt</span>
+                      ) : item ? (
+                        <>
+                          <div className="text-xs text-gray-500">{isRunning ? 'ummelden um' : 'fertig'}</div>
+                          <div className="font-semibold">{formatDayTime(item.end, now)}</div>
+                        </>
+                      ) : null}
+                    </div>
+                  </div>
+
+                  {isRunning && liveLine && pieces && (
+                    <div className="mt-2 text-sm text-green-800">
+                      Stück jetzt: <strong>{formatDecimal(liveLine.pieces ?? 0)}</strong> von{' '}
+                      {formatDecimal(remainingQty(o))} offen
+                    </div>
+                  )}
+
+                  {isOpen && (
+                    <div className="mt-3 pt-3 border-t space-y-2">
+                      <OrderEditor order={o} onChange={(p) => updateOrder(o.id, p)} />
+                      <div className="flex gap-2 flex-wrap">
+                        {!o.completed && (
+                          <button
+                            onClick={() => finishOrder(o.id)}
+                            className="flex items-center gap-1 px-3 py-2 rounded bg-green-100 text-green-800 text-sm"
+                          >
+                            <Check size={16} /> Komplett fertig gemeldet
+                          </button>
+                        )}
+                        {o.completed && (
+                          <button
+                            onClick={() => updateOrder(o.id, { completed: false })}
+                            className="px-3 py-2 rounded bg-gray-100 text-sm"
+                          >
+                            Wieder öffnen
+                          </button>
+                        )}
+                        {index > 0 && (
+                          <button
+                            onClick={() => moveUp(o.id)}
+                            className="flex items-center gap-1 px-3 py-2 rounded bg-gray-100 text-sm"
+                          >
+                            <ArrowUp size={16} /> nach oben
+                          </button>
+                        )}
+                        <button
+                          onClick={() => removeOrder(o.id)}
+                          className="flex items-center gap-1 px-3 py-2 rounded bg-red-50 text-red-700 text-sm"
+                        >
+                          <Trash2 size={16} /> Löschen
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                  <button
+                    className="w-full flex justify-center text-gray-400 mt-1"
+                    onClick={() => setExpanded(isOpen ? null : o.id)}
+                    aria-label={isOpen ? 'Details schließen' : 'Details öffnen'}
+                  >
+                    {isOpen ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
+                  </button>
+                </div>
+              );
+            })}
           </div>
 
-          {/* Summary */}
-          <div className="bg-gradient-to-r from-blue-50 to-indigo-50 rounded-lg p-6">
-            <h2 className="text-xl font-semibold mb-4">Zusammenfassung</h2>
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-              <div className="bg-white rounded-lg p-4 shadow">
-                <div className="text-sm text-gray-600">Summe Auftragsstunden</div>
-                <div className="text-2xl font-bold text-gray-800">{totalHours.toFixed(2)}h</div>
-              </div>
-              
-              <div className="bg-white rounded-lg p-4 shadow">
-                <div className="text-sm text-gray-600">Startzeit</div>
-                <div className="text-2xl font-bold text-blue-600">{startTime || '--:--'}</div>
-              </div>
-              
-              <div className="bg-white rounded-lg p-4 shadow">
-                <div className="text-sm text-gray-600">Geplante Endzeit</div>
-                <div className="text-2xl font-bold text-green-600">{endTime}</div>
-              </div>
-            </div>
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              disabled
+              className="flex items-center justify-center gap-2 px-4 py-3 bg-indigo-600 text-white rounded-lg disabled:opacity-40"
+            >
+              <Camera size={20} /> Foto
+            </button>
+            <button
+              onClick={addOrder}
+              className="flex items-center justify-center gap-2 px-4 py-3 bg-blue-600 text-white rounded-lg"
+            >
+              <Plus size={20} /> Von Hand
+            </button>
           </div>
         </div>
       </div>
 
-      {/* Professional Alarm Dialog */}
-      <AlarmDialog 
-        alarm={activeAlarm}
-        onDismiss={dismissAlarm}
-        onSnooze={snoozeAlarm}
+      {showCheckout && (
+        <CheckoutDialog
+          orders={orders}
+          suggest={suggest}
+          label={orderLabel}
+          onConfirm={confirmCheckout}
+          onCancel={() => setShowCheckout(false)}
+        />
+      )}
+
+      <AlarmDialog alarm={activeAlarm} onDismiss={dismissAlarm} onSnooze={snoozeAlarm} />
+    </div>
+  );
+};
+
+const LineSummary = ({ lines, orders }: { lines: CheckoutLine[]; orders: Order[] }) => {
+  const byId = new Map(orders.map((o) => [o.id, o]));
+  const shown = lines.filter((l) => (l.pieces ?? l.hours ?? 0) > 0);
+  if (shown.length === 0) return <div className="text-sm text-gray-500">noch nichts</div>;
+  return (
+    <ul className="text-sm space-y-0.5">
+      {shown.map((l) => {
+        const o = byId.get(l.id);
+        if (!o) return null;
+        return (
+          <li key={l.id} className="flex justify-between gap-2">
+            <span className="truncate">{orderLabel(o)}</span>
+            <strong className="shrink-0">
+              {l.pieces !== null ? `${formatDecimal(l.pieces)} St.` : `${formatDecimal(l.hours ?? 0)} Std.`}
+              {l.complete ? ' ✓' : ''}
+            </strong>
+          </li>
+        );
+      })}
+    </ul>
+  );
+};
+
+const OrderEditor = ({ order, onChange }: { order: Order; onChange: (p: Partial<Order>) => void }) => {
+  const field = 'w-full p-2 border rounded';
+  const num = (key: keyof Order, label: string, digits = 2) => (
+    <label className="text-xs text-gray-600">
+      {label}
+      <DecimalInput
+        value={(order[key] as number | undefined) ?? null}
+        digits={digits}
+        onChange={(v) => onChange({ [key]: v ?? undefined } as Partial<Order>)}
+        className={field}
       />
+    </label>
+  );
+  return (
+    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+      <label className="text-xs text-gray-600 col-span-2 sm:col-span-3">
+        Bezeichnung
+        <input
+          type="text"
+          value={order.orderNo ? order.description ?? '' : order.name}
+          onChange={(e) => onChange(order.orderNo ? { description: e.target.value } : { name: e.target.value })}
+          className={field}
+        />
+      </label>
+      <label className="text-xs text-gray-600">
+        Auftrags-Nr.
+        <input
+          type="text"
+          inputMode="numeric"
+          value={order.orderNo ?? ''}
+          onChange={(e) => onChange({ orderNo: e.target.value || undefined })}
+          className={field}
+        />
+      </label>
+      <label className="text-xs text-gray-600">
+        Vorg.
+        <input
+          type="text"
+          inputMode="numeric"
+          value={order.operationNo ?? ''}
+          onChange={(e) => onChange({ operationNo: e.target.value || undefined })}
+          className={field}
+        />
+      </label>
+      <label className="text-xs text-gray-600">
+        Arbeitsplatz
+        <input
+          type="text"
+          inputMode="numeric"
+          value={order.workplace ?? ''}
+          onChange={(e) => onChange({ workplace: e.target.value || undefined })}
+          className={field}
+        />
+      </label>
+      {num('hours', 'T-Ges. (Std.)')}
+      {num('qty', 'Menge (St.)', 0)}
+      {num('te', 'te (Std./1000 St.)')}
+      {num('tr', 'tr Rüsten (Std.)')}
+      {hasPieces(order) ? num('doneQty', 'schon abgemeldet (St.)') : num('doneHours', 'schon abgemeldet (Std.)')}
+      {(order.tr ?? 0) > 0 && (
+        <label className="text-xs text-gray-600 flex items-center gap-2 mt-4">
+          <input
+            type="checkbox"
+            checked={!!order.setupDone}
+            onChange={(e) => onChange({ setupDone: e.target.checked })}
+          />
+          schon gerüstet
+        </label>
+      )}
     </div>
   );
 };
