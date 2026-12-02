@@ -5,11 +5,11 @@ const SETTINGS_KEY = 'zeiterfassung-settings';
 const ORDERS_KEY = 'zeiterfassung-orders';
 
 export const DEFAULT_SHIFTS: WeekShifts = {
-  monday: { start: '06:00', end: '14:30' },
-  tuesday: { start: '06:00', end: '14:30' },
-  wednesday: { start: '06:00', end: '14:30' },
-  thursday: { start: '06:00', end: '14:30' },
-  friday: { start: '06:00', end: '14:30' },
+  monday: { start: '06:30', end: '14:30' },
+  tuesday: { start: '06:30', end: '14:30' },
+  wednesday: { start: '06:30', end: '14:30' },
+  thursday: { start: '06:30', end: '14:30' },
+  friday: { start: '06:30', end: '12:00' },
   saturday: null,
   sunday: null,
 };

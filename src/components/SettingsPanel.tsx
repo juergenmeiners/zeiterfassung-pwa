@@ -66,7 +66,7 @@ const SettingsPanel = ({ settings, onChange }: Props) => {
                       set({
                         shifts: {
                           ...settings.shifts,
-                          [day]: e.target.checked ? { start: '06:00', end: '14:30' } : null,
+                          [day]: e.target.checked ? { start: '06:30', end: day === 'friday' ? '12:00' : '14:30' } : null,
                         },
                       })
                     }
