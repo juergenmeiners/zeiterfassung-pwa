@@ -44,7 +44,10 @@ export interface Settings {
   /** Schichtzeiten je Wochentag, null = frei */
   shifts: WeekShifts;
   recognitionMode: 'offline' | 'ai';
+  /** Zugangscode für KI-Erkennung und Push-Erinnerungen */
   accessCode: string;
+  /** Erinnerungen zum Ummelden zusätzlich per Push (über den Server) */
+  pushReminders: boolean;
 }
 
 export interface RecognizedOperation {

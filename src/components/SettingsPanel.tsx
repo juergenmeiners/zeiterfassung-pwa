@@ -160,15 +160,33 @@ const SettingsPanel = ({ settings, onChange }: Props) => {
             <span>KI-Erkennung (genauer, Foto wird an den Server/Claude gesendet)</span>
           </label>
         </div>
-        {settings.recognitionMode === 'ai' && (
+      </section>
+
+      <section>
+        <label className="block text-sm font-medium mb-2">Erinnerung zum Ummelden</label>
+        <label className="flex items-center gap-2">
           <input
-            type="password"
-            placeholder="Zugangscode"
-            value={settings.accessCode}
-            onChange={(e) => set({ accessCode: e.target.value })}
-            className="mt-2 w-full p-2 border rounded-lg"
+            type="checkbox"
+            checked={settings.pushReminders}
+            onChange={(e) => set({ pushReminders: e.target.checked })}
           />
-        )}
+          <span>Auch per Push aufs Handy (kommt auch bei geschlossener App)</span>
+        </label>
+        <p className="text-xs text-gray-500 mt-1">
+          In der App klingelt es immer, solange sie offen ist. iPhone: Push nur, wenn die App auf dem Home-Bildschirm
+          installiert ist.
+        </p>
+      </section>
+
+      <section>
+        <label className="block text-sm font-medium mb-2">Zugangscode (KI-Erkennung und Push)</label>
+        <input
+          type="password"
+          placeholder="Zugangscode"
+          value={settings.accessCode}
+          onChange={(e) => set({ accessCode: e.target.value })}
+          className="w-full p-2 border rounded-lg"
+        />
       </section>
     </div>
   );

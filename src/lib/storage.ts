@@ -24,6 +24,7 @@ export const DEFAULT_SETTINGS: Settings = {
   shifts: DEFAULT_SHIFTS,
   recognitionMode: 'offline',
   accessCode: '',
+  pushReminders: false,
 };
 
 const readJson = <T,>(key: string): T | null => {

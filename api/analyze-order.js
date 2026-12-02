@@ -1,5 +1,5 @@
 import Anthropic from '@anthropic-ai/sdk';
-import { timingSafeEqual } from 'node:crypto';
+import { hasAccess } from './_access.js';
 
 /**
  * Fertigungsauftrag per Foto auslesen (KI-Erkennung).
@@ -51,17 +51,11 @@ const PROMPT = `Das Foto zeigt einen Fertigungsauftrag mit Arbeitsplan. Lies jed
 Dezimalzahlen stehen mit Komma (0,49 = 0.49). Gib Zahlen genau so zurück, wie sie gedruckt sind –
 nichts runden, nichts ausrechnen. Ist eine Zahl unlesbar, gib -1 zurück. Nimm auch Vorgänge mit 0 Std. auf.`;
 
-const codeMatches = (given, expected) => {
-  const a = Buffer.from(String(given ?? ''));
-  const b = Buffer.from(String(expected ?? ''));
-  return a.length === b.length && b.length > 0 && timingSafeEqual(a, b);
-};
-
 export default async function handler(req, res) {
   if (req.method !== 'POST') {
     return res.status(405).json({ error: 'Method not allowed' });
   }
-  if (!process.env.ORDER_ACCESS_CODE || !codeMatches(req.headers['x-access-code'], process.env.ORDER_ACCESS_CODE)) {
+  if (!hasAccess(req)) {
     return res.status(401).json({ error: 'Zugangscode fehlt oder ist falsch' });
   }
 

@@ -437,7 +437,9 @@ export const useAlarmManager = () => {
     testAlarm,
     clearAlarm,
     isAudioSupported: !!audioContext,
-    isPushSupported: !!pushSubscription
+    isPushSupported: !!pushSubscription,
+    triggerAlarm,
+    pushSubscription
   };
 };
 

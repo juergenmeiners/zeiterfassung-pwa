@@ -14,6 +14,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { useAlarmManager } from './hooks/useAlarmManager';
+import { androidAlarmUrl, isAndroid, useReminders, type Reminder } from './hooks/useReminders';
 import AlarmDialog from './components/AlarmDialog';
 import AlarmSettings from './components/AlarmSettings';
 import SettingsPanel from './components/SettingsPanel';
@@ -24,6 +25,7 @@ import type { Order, Settings } from './types';
 import {
   applyCheckout,
   calendarUntil,
+  ceilToMinute,
   checkoutAt,
   dateKey,
   formatClock,
@@ -77,6 +79,8 @@ const TimeTrackingApp = () => {
     clearAlarm,
     isAudioSupported,
     isPushSupported,
+    triggerAlarm,
+    pushSubscription,
   } = useAlarmManager();
 
   useEffect(() => saveSettings(settings), [settings]);
@@ -127,6 +131,44 @@ const TimeTrackingApp = () => {
   const atShiftEnd =
     shiftEnd && shiftEnd > start && !afterShift ? checkoutAt(orders, sched, shiftEnd, grade, cal) : null;
   const comparisons = COMPARE_GRADES.map((g) => ({ g, end: schedule(orders, start, g, calNow).end }));
+
+  // ---------------------------------------------------------------- Erinnerungen
+  const reminders: Reminder[] = [];
+  if (loginAt) {
+    const todays = sched.items.filter((i) => i.end && i.end > now && dateKey(i.end) === todayKey);
+    todays.forEach((i, idx) => {
+      const o = orders.find((x) => x.id === i.id);
+      const last = idx === todays.length - 1 && i.id === sched.items[sched.items.length - 1].id;
+      reminders.push({
+        key: `end-${i.id}`,
+        at: ceilToMinute(i.end!),
+        title: last ? 'Alles fertig – abmelden' : 'Ummelden',
+        body: `${o ? orderLabel(o) : 'Vorgang'} ist fertig${last ? '' : ' – jetzt ummelden'}.`,
+      });
+    });
+    if (shiftEnd && shiftEnd > now && atShiftEnd && sched.end && sched.end > shiftEnd) {
+      const parts = atShiftEnd
+        .filter((l) => (l.pieces ?? l.hours ?? 0) > 0)
+        .map((l) => {
+          const o = orders.find((x) => x.id === l.id);
+          const v = l.pieces !== null ? `${formatDecimal(l.pieces)} St.` : `${formatDecimal(l.hours ?? 0)} Std.`;
+          return `${o ? orderLabel(o) : 'Vorgang'}: ${v}`;
+        });
+      reminders.push({
+        key: 'shift-end',
+        at: shiftEnd,
+        title: 'Dienstschluss – abmelden',
+        body: parts.length ? parts.join(', ') : 'Abmelden nicht vergessen.',
+      });
+    }
+  }
+  const nextReminder = reminders.find((r) => r.at > now);
+  const { pushStatus } = useReminders(reminders, {
+    onInApp: (r) => triggerAlarm('UMMELDEN', `${r.title}: ${r.body}`),
+    push: settings.pushReminders,
+    subscription: pushSubscription,
+    accessCode: settings.accessCode,
+  });
 
   const suggest = useCallback(
     (at: Date): CheckoutLine[] => {
@@ -317,10 +359,10 @@ const TimeTrackingApp = () => {
               </div>
             )}
 
-            {running && liveById.get(running.id) && (
+            {loginAt && live.length > 0 && (
               <div className="bg-white rounded-lg p-3 shadow-sm">
                 <div className="text-xs text-gray-600">Jetzt abmelden ({formatClock(now)})</div>
-                <LineSummary lines={[liveById.get(running.id)!]} orders={orders} />
+                <LineSummary lines={live} orders={orders} />
               </div>
             )}
 
@@ -328,6 +370,25 @@ const TimeTrackingApp = () => {
               <div className="bg-white rounded-lg p-3 shadow-sm">
                 <div className="text-xs text-gray-600">Bis Dienstschluss {formatClock(shiftEnd)} abmelden</div>
                 <LineSummary lines={atShiftEnd} orders={orders} />
+              </div>
+            )}
+            {nextReminder && (
+              <div className="bg-white rounded-lg p-3 shadow-sm flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="text-xs text-gray-600">Nächste Erinnerung</div>
+                  <div className="font-semibold">
+                    {formatClock(nextReminder.at)} · {nextReminder.title}
+                  </div>
+                  {pushStatus && <div className="text-xs text-gray-500">{pushStatus}</div>}
+                </div>
+                {isAndroid() && (
+                  <a
+                    href={androidAlarmUrl(nextReminder.at, nextReminder.title)}
+                    className="shrink-0 px-3 py-2 rounded-lg bg-indigo-100 text-indigo-800 text-sm font-medium"
+                  >
+                    Wecker stellen
+                  </a>
+                )}
               </div>
             )}
             {afterShift && loginAt && (
